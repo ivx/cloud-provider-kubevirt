@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"strings"
 	"sync"
@@ -743,7 +744,7 @@ func (c *Controller) reconcileByAddressType(service *v1.Service, tenantSlices []
 
 	// Create the desired endpoint configuration
 	var desiredEndpoints []*discovery.Endpoint
-	desiredEndpoints = c.getDesiredEndpoints(service, tenantSlices)
+	desiredEndpoints = c.getDesiredEndpoints(service, tenantSlices, addressType)
 	desiredEndpointSet := endpointsliceutil.EndpointSet{}
 	desiredEndpointSet.Insert(desiredEndpoints...)
 
@@ -920,7 +921,7 @@ func (c *Controller) newSlice(service *v1.Service, desiredPorts []discovery.Endp
 	return slice
 }
 
-func (c *Controller) getDesiredEndpoints(service *v1.Service, tenantSlices []*discovery.EndpointSlice) []*discovery.Endpoint {
+func (c *Controller) getDesiredEndpoints(service *v1.Service, tenantSlices []*discovery.EndpointSlice, addressType discovery.AddressType) []*discovery.Endpoint {
 	var desiredEndpoints []*discovery.Endpoint
 	var vmiNames []string // Track VMIs this service depends on
 
@@ -1002,12 +1003,11 @@ func (c *Controller) getDesiredEndpoints(service *v1.Service, tenantSlices []*di
 				klog.V(4).Infof("VMI %s has no suitable network interface", vmi.Name)
 				continue
 			}
-			ip := chosen.IP
-			if ip == "" && len(chosen.IPs) > 0 {
-				ip = chosen.IPs[0]
-			}
+			// A dual-stack infra cluster gives the VMI an address of each family; the first one
+			// can be of the other family than the slice (IPv6 first, IPv4 slice).
+			ip := addressOfFamily(chosen, addressType)
 			if ip == "" {
-				klog.V(4).Infof("VMI %s has no IP address on interface %s", vmi.Name, chosen.Name)
+				klog.V(4).Infof("VMI %s has no %s address on interface %s", vmi.Name, addressType, chosen.Name)
 				continue
 			}
 
@@ -1079,4 +1079,21 @@ func (c *Controller) ensureEndpointSliceLabels(slice *discovery.EndpointSlice, s
 
 func (c *Controller) managedByController(slice *discovery.EndpointSlice) bool {
 	return slice.Labels[discovery.LabelManagedBy] == ControllerName.dashed()
+}
+
+// addressOfFamily returns the first address of the interface (IP, then IPs) that belongs to the
+// address family of the EndpointSlice, or "" if there is none.
+func addressOfFamily(iface *kubevirtv1.VirtualMachineInstanceNetworkInterface, addressType discovery.AddressType) string {
+	candidates := append([]string{iface.IP}, iface.IPs...)
+	for _, candidate := range candidates {
+		ip := net.ParseIP(candidate)
+		if ip == nil {
+			continue
+		}
+		isIPv4 := ip.To4() != nil
+		if (addressType == discovery.AddressTypeIPv4 && isIPv4) || (addressType == discovery.AddressTypeIPv6 && !isIPv4) {
+			return candidate
+		}
+	}
+	return ""
 }

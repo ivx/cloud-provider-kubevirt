@@ -941,7 +941,7 @@ var _ = g.Describe("getDesiredEndpoints", func() {
 		svc := &v1.Service{Spec: v1.ServiceSpec{ExternalTrafficPolicy: v1.ServiceExternalTrafficPolicyTypeCluster}}
 		tenantSlices := []*discoveryv1.EndpointSlice{{AddressType: discoveryv1.AddressTypeIPv4, Endpoints: endpoints}}
 		got := map[string]infraConditions{}
-		for _, e := range c.getDesiredEndpoints(svc, tenantSlices) {
+		for _, e := range c.getDesiredEndpoints(svc, tenantSlices, discoveryv1.AddressTypeIPv4) {
 			got[e.Addresses[0]] = infraConditions{*e.Conditions.Ready, *e.Conditions.Serving, *e.Conditions.Terminating}
 		}
 		return got
@@ -1016,5 +1016,23 @@ var _ = g.Describe("getDesiredEndpoints", func() {
 				tenantEndpoint(node("vm-b"), endpointConditions(true, true, false)),
 			},
 			map[string]infraConditions{"10.244.0.2": {ready: true, serving: true, terminating: false}}),
+	)
+})
+
+var _ = g.Describe("addressOfFamily", func() {
+	iface := func(ip string, ips ...string) *kubevirtv1.VirtualMachineInstanceNetworkInterface {
+		return &kubevirtv1.VirtualMachineInstanceNetworkInterface{IP: ip, IPs: ips}
+	}
+
+	g.DescribeTable("picks the address of the slice's family",
+		func(i *kubevirtv1.VirtualMachineInstanceNetworkInterface, addressType discoveryv1.AddressType, want string) {
+			Expect(addressOfFamily(i, addressType)).To(Equal(want))
+		},
+		g.Entry("IPv6 first, IPv4 slice", iface("fd00::5", "fd00::5", "10.0.0.5"), discoveryv1.AddressTypeIPv4, "10.0.0.5"),
+		g.Entry("IPv6 first, IPv6 slice", iface("fd00::5", "fd00::5", "10.0.0.5"), discoveryv1.AddressTypeIPv6, "fd00::5"),
+		g.Entry("IPv4 first, IPv4 slice", iface("10.0.0.5", "10.0.0.5", "fd00::5"), discoveryv1.AddressTypeIPv4, "10.0.0.5"),
+		g.Entry("single stack IPv4, IPv6 slice", iface("10.0.0.5", "10.0.0.5"), discoveryv1.AddressTypeIPv6, ""),
+		g.Entry("only IPs set", iface("", "fd00::5", "10.0.0.5"), discoveryv1.AddressTypeIPv4, "10.0.0.5"),
+		g.Entry("no address", iface(""), discoveryv1.AddressTypeIPv4, ""),
 	)
 })
